@@ -9,7 +9,7 @@ class CameraViewModel: NSObject, ObservableObject {
     // MARK: - Published Properties
     @Published var isSessionRunning = false
     @Published var zoomFactor: CGFloat = 1.0
-    @Published var aspectRatio: AspectRatioPreset = .threeByFour // FIXED: was .fourByThree
+    @Published var aspectRatio: AspectRatioPreset = .threeByFour
     @Published var showManualControls = false
     @Published var shutterSpeed: Double = 1.0
     @Published var iso: Float = 100.0
@@ -133,7 +133,7 @@ class CameraViewModel: NSObject, ObservableObject {
                 device.setExposureModeCustom(duration: duration, iso: iso, completionHandler: nil)
                 device.setExposureTargetBias(exposureBias, completionHandler: nil)
             }
-            device.flashMode = flashMode
+            // REMOVED: device.flashMode = flashMode (Deprecated in iOS 10, handled in photo settings)
             device.unlockForConfiguration()
         } catch {
             print("Manual settings error: \(error)")
@@ -151,9 +151,15 @@ class CameraViewModel: NSObject, ObservableObject {
     func runAutoFrame(on image: CVImageBuffer, previewLayer: AVCaptureVideoPreviewLayer, viewSize: CGSize) {
         DispatchQueue.main.async { self.trackingStatus = .searching }
         let request = VNGenerateAttentionBasedSaliencyImageRequest { [weak self] req, err in
-            guard let self = self, let result = req.results?.first as? VNSaliencyImageObservation else { return }
+            guard let self = self, 
+                  let result = req.results?.first as? VNSaliencyImageObservation,
+                  let salientObject = result.salientObjects?.first else { 
+                DispatchQueue.main.async { self.trackingStatus = .idle }
+                return 
+            }
             
-            let visionRect = result.boundingBox
+            // FIXED: Get boundingBox from the first salient object
+            let visionRect = salientObject.boundingBox
             
             DispatchQueue.main.async {
                 self.trackedFrame = visionRect
@@ -167,7 +173,8 @@ class CameraViewModel: NSObject, ObservableObject {
     }
     
     func startTracking(in image: CVImageBuffer, initialRect: CGRect) {
-        let observation = VNTrackedRectObservation(rectangle: initialRect)
+        // FIXED: Correct class name is VNTrackedRectangleObservation
+        let observation = VNTrackedRectangleObservation(rectangle: initialRect)
         let request = VNTrackObjectRequest(detectedObjectObservation: observation) { [weak self] req, err in
             guard let self = self, let result = req.results?.first as? VNDetectedObjectObservation else { return }
             DispatchQueue.main.async {
@@ -176,9 +183,9 @@ class CameraViewModel: NSObject, ObservableObject {
                 self.trackingStatus = isCentered ? .aligned : .locked
             }
         }
-        request.trackingLevel = .accurate
+        // FIXED: Explicitly specify the enum type
+        request.trackingLevel = VNRequestTrackingLevel.accurate
         
-        // Safely assign and execute on the dedicated background queue
         videoQueue.async {
             self.currentTrackingRequest = request
             try? self.sequenceHandler.perform([request], on: image, orientation: .right)
@@ -222,7 +229,6 @@ extension CameraViewModel: AVCapturePhotoCaptureDelegate {
 
 // MARK: - AVCaptureVideoDataOutputSampleBufferDelegate
 extension CameraViewModel: AVCaptureVideoDataOutputSampleBufferDelegate {
-    // FIXED: Changed AVCaptureVideoDataOutput to AVCaptureOutput to exactly match the protocol signature
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         
