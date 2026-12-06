@@ -64,6 +64,8 @@ class CameraViewModel: NSObject, ObservableObject {
     private let videoDataOutput = AVCaptureVideoDataOutput()
     private let videoQueue = DispatchQueue(label: "com.lockon.vision", qos: .userInteractive)
     private let sequenceHandler = VNSequenceRequestHandler()
+
+    // Accessed ONLY on videoQueue.
     private var currentTrackingRequest: VNTrackObjectRequest?
     private var lastObservation: VNDetectedObjectObservation?
     private var lastCue: GuidanceCue?
@@ -93,6 +95,7 @@ class CameraViewModel: NSObject, ObservableObject {
         setupMotion()
     }
 
+    // Prefer virtual multi-lens devices so zoom can reach the ultra-wide (0.5x).
     private static func bestBackCamera() -> AVCaptureDevice? {
         let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
         for t in types { if let d = AVCaptureDevice.default(t, for: .video, position: .back) { return d } }
@@ -116,6 +119,7 @@ class CameraViewModel: NSObject, ObservableObject {
                 c.videoOrientation = .portrait
             }
 
+            // Display-zoom mapping: actual videoZoomFactor = display * multiplier.
             let switchOvers = camera.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat($0.doubleValue) }
             zoomMultiplier = switchOvers.first ?? 1.0
             var presets: [CGFloat] = []
@@ -125,7 +129,7 @@ class CameraViewModel: NSObject, ObservableObject {
             zoomPresets = presets
 
             try camera.lockForConfiguration()
-            camera.videoZoomFactor = zoomMultiplier
+            camera.videoZoomFactor = zoomMultiplier     // launch at display 1x (wide FOV)
             if camera.isExposureModeSupported(.continuousAutoExposure) { camera.exposureMode = .continuousAutoExposure }
             camera.unlockForConfiguration()
         } catch { print("Camera setup: \(error)") }
@@ -147,6 +151,7 @@ class CameraViewModel: NSObject, ObservableObject {
             DispatchQueue.main.async { self.isSessionRunning = true }
         }
     }
+
     func stopSession() {
         guard session.isRunning else { return }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -155,6 +160,7 @@ class CameraViewModel: NSObject, ObservableObject {
         }
     }
 
+    /// Takes DISPLAY zoom (0.5, 1, 2, 3). Converts to the virtual device's actual scale.
     func setZoom(_ display: CGFloat) {
         guard let input = session.inputs.first as? AVCaptureDeviceInput else { return }
         let device = input.device
@@ -208,8 +214,9 @@ class CameraViewModel: NSObject, ObservableObject {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
-    // MARK: Auto Frame
+    // MARK: - Stage 1: Auto Frame
     func requestAutoFrame() {
+        // Snapshot main-thread state before hopping to videoQueue (no data races).
         let ratio = aspectRatio.value
         let size = viewSize
         let screenAspect = size.height > 0 ? size.width / size.height : 9.0 / 19.5
@@ -219,6 +226,7 @@ class CameraViewModel: NSObject, ObservableObject {
         }
     }
 
+    /// Runs on videoQueue. Faces take priority over saliency so heads don't get cropped.
     private func runAutoFrame(on pixelBuffer: CVPixelBuffer) {
         let saliency = VNGenerateAttentionBasedSaliencyImageRequest()
         let faces = VNDetectFaceRectanglesRequest()
@@ -232,6 +240,8 @@ class CameraViewModel: NSObject, ObservableObject {
         beginTracking(in: pixelBuffer, initialRect: composeFrame(around: subject))
     }
 
+    /// Rule-of-thirds padding: expand the subject box to the chosen aspect ratio,
+    /// then bias the subject toward a thirds intersection inside the frame.
     private func composeFrame(around subject: CGRect) -> CGRect {
         let ratioNorm = max(0.2, afRatio / max(afScreenAspect, 0.2))
         var w = max(subject.width * 1.6, 0.30)
@@ -246,6 +256,7 @@ class CameraViewModel: NSObject, ObservableObject {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
+    // MARK: - Stage 2: Lock & Track
     private func beginTracking(in pixelBuffer: CVPixelBuffer, initialRect: CGRect) {
         let observation = VNDetectedObjectObservation(boundingBox: initialRect)
         let request = VNTrackObjectRequest(detectedObjectObservation: observation) { [weak self] req, _ in
@@ -260,10 +271,12 @@ class CameraViewModel: NSObject, ObservableObject {
         try? sequenceHandler.perform([request], on: pixelBuffer, orientation: .right)
     }
 
+    /// Manual drag/resize re-lock entry point (normalized Vision-space rect).
     func updateTrackingFrame(manuallyNormalizedRect: CGRect) {
         videoQueue.async { self.pendingManualRect = manuallyNormalizedRect }
     }
 
+    // MARK: - Stage 3: Guidance (simple math, no AI)
     private func guidanceCue(for rect: CGRect) -> GuidanceCue {
         let area = rect.width * rect.height
         let dx = rect.midX - 0.5, dy = rect.midY - 0.5
@@ -274,6 +287,7 @@ class CameraViewModel: NSObject, ObservableObject {
         return dy < 0 ? .moveDown : .moveUp
     }
 
+    /// Called on videoQueue; hops to main for all published mutations.
     private func publishTracking(rect: CGRect, cue: GuidanceCue) {
         let becamePerfect = cue == .perfect && lastCue != .perfect
         lastCue = cue
@@ -291,25 +305,37 @@ class CameraViewModel: NSObject, ObservableObject {
     }
 }
 
+// MARK: - AVCapturePhotoCaptureDelegate
 extension CameraViewModel: AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         guard let data = photo.fileDataRepresentation(), let raw = UIImage(data: data) else { return }
+
         // Bake EXIF orientation into an upright bitmap so CoreImage never rotates it.
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         let upright = UIGraphicsImageRenderer(size: raw.size, format: format).image { _ in
             raw.draw(in: CGRect(origin: .zero, size: raw.size))
         }
+
         var info = CaptureInfo()
-        info.iso = "\(Int(photo.resolvedSettings.iso))"
         let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
+
+        // FIXED: ISO comes from EXIF (ISOSpeedRatings array).
+        // AVCaptureResolvedPhotoSettings does NOT expose an `iso` property.
+        if let isoValues = exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber],
+           let first = isoValues.first {
+            info.iso = "\(first.intValue)"
+        }
+
         if let t = exif?[kCGImagePropertyExifExposureTime as String] as? NSNumber, t.doubleValue > 0 {
             let s = t.doubleValue
             info.shutter = s >= 1 ? String(format: "%.1fs", s) : "1/\(Int(round(1 / s)))"
         }
+
         if let f = exif?[kCGImagePropertyExifFocalLength as String] as? NSNumber {
             info.focalLength = "\(Int(f.doubleValue.rounded()))mm"
         }
+
         DispatchQueue.main.async {
             self.capturedImage = upright
             self.captureInfo = info
@@ -318,6 +344,7 @@ extension CameraViewModel: AVCapturePhotoCaptureDelegate {
     }
 }
 
+// MARK: - AVCaptureVideoDataOutputSampleBufferDelegate (videoQueue-confined state only)
 extension CameraViewModel: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
