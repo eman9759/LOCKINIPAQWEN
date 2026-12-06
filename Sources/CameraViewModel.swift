@@ -5,14 +5,13 @@ import CoreMotion
 import SwiftUI
 import Photos
 
-@MainActor
 class CameraViewModel: NSObject, ObservableObject {
     // MARK: - Published Properties
     @Published var isSessionRunning = false
     @Published var zoomFactor: CGFloat = 1.0
-    @Published var aspectRatio: AspectRatioPreset = .fourByThree
+    @Published var aspectRatio: AspectRatioPreset = .threeByFour // FIXED: was .fourByThree
     @Published var showManualControls = false
-    @Published var shutterSpeed: Double = 1.0 // Multiplier of default
+    @Published var shutterSpeed: Double = 1.0
     @Published var iso: Float = 100.0
     @Published var exposureBias: Float = 0.0
     @Published var flashMode: AVCaptureDevice.FlashMode = .off
@@ -20,9 +19,9 @@ class CameraViewModel: NSObject, ObservableObject {
     @Published var showEditor = false
     
     // Tracking & AI
-    @Published var trackedFrame: CGRect? // Normalized 0-1 coordinates
+    @Published var trackedFrame: CGRect?
     @Published var trackingStatus: TrackingStatus = .idle
-    @Published var pitchAngle: Double = 0.0 // For spirit level
+    @Published var pitchAngle: Double = 0.0
     
     // MARK: - AVFoundation
     let session = AVCaptureSession()
@@ -76,7 +75,6 @@ class CameraViewModel: NSObject, ObservableObject {
             videoDataOutput.alwaysDiscardsLateVideoFrames = true
             if session.canAddOutput(videoDataOutput) { session.addOutput(videoDataOutput) }
             
-            // Configure initial manual control capabilities
             if camera.isExposureModeSupported(.custom) {
                 try camera.lockForConfiguration()
                 camera.exposureMode = .custom
@@ -92,7 +90,6 @@ class CameraViewModel: NSObject, ObservableObject {
         motionManager.deviceMotionUpdateInterval = 0.1
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] data, error in
             guard let data = data else { return }
-            // Pitch is rotation around X-axis
             self?.pitchAngle = data.attitude.pitch * (180.0 / .pi)
         }
     }
@@ -109,7 +106,7 @@ class CameraViewModel: NSObject, ObservableObject {
     func stopSession() {
         if session.isRunning {
             session.stopRunning()
-            isSessionRunning = false
+            DispatchQueue.main.async { self.isSessionRunning = false }
         }
     }
     
@@ -121,7 +118,7 @@ class CameraViewModel: NSObject, ObservableObject {
             let clampedZoom = max(1.0, min(factor, maxZoom))
             device.videoZoomFactor = clampedZoom
             device.unlockForConfiguration()
-            zoomFactor = clampedZoom
+            DispatchQueue.main.async { self.zoomFactor = clampedZoom }
         } catch {
             print("Zoom error: \(error)")
         }
@@ -146,23 +143,20 @@ class CameraViewModel: NSObject, ObservableObject {
     func capturePhoto() {
         let settings = AVCapturePhotoSettings()
         settings.flashMode = flashMode
-        // Optional: ProRAW toggle logic could go here if availableRawPhotoPixelFormatTypes is not empty
         photoOutput.capturePhoto(with: settings, delegate: self)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
     
     // MARK: - Vision & Tracking
     func runAutoFrame(on image: CVImageBuffer, previewLayer: AVCaptureVideoPreviewLayer, viewSize: CGSize) {
-        trackingStatus = .searching
+        DispatchQueue.main.async { self.trackingStatus = .searching }
         let request = VNGenerateAttentionBasedSaliencyImageRequest { [weak self] req, err in
             guard let self = self, let result = req.results?.first as? VNSaliencyImageObservation else { return }
             
-            // Convert Vision rect (bottom-left origin) to SwiftUI rect (top-left origin)
             let visionRect = result.boundingBox
-            let swiftUIRect = self.convertVisionRectToSwiftUI(visionRect, previewLayer: previewLayer, viewSize: viewSize)
             
             DispatchQueue.main.async {
-                self.trackedFrame = visionRect // Store normalized for tracking
+                self.trackedFrame = visionRect
                 self.trackingStatus = .locked
                 UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
                 self.startTracking(in: image, initialRect: visionRect)
@@ -178,32 +172,26 @@ class CameraViewModel: NSObject, ObservableObject {
             guard let self = self, let result = req.results?.first as? VNDetectedObjectObservation else { return }
             DispatchQueue.main.async {
                 self.trackedFrame = result.boundingBox
-                // Simple alignment logic: check if center is near screen center
                 let isCentered = abs(result.boundingBox.midX - 0.5) < 0.1 && abs(result.boundingBox.midY - 0.5) < 0.1
                 self.trackingStatus = isCentered ? .aligned : .locked
             }
         }
         request.trackingLevel = .accurate
-        self.currentTrackingRequest = request
         
-        // Run tracking on subsequent frames
+        // Safely assign and execute on the dedicated background queue
         videoQueue.async {
+            self.currentTrackingRequest = request
             try? self.sequenceHandler.perform([request], on: image, orientation: .right)
         }
     }
     
     func updateTrackingFrame(manuallyNormalizedRect: CGRect, in image: CVImageBuffer) {
-        self.trackedFrame = manuallyNormalizedRect
+        DispatchQueue.main.async { self.trackedFrame = manuallyNormalizedRect }
         startTracking(in: image, initialRect: manuallyNormalizedRect)
     }
     
-    // MARK: - Coordinate Conversion
-    /// Converts Vision's bottom-left normalized rect to SwiftUI's top-left normalized rect relative to the view.
     func convertVisionRectToSwiftUI(_ visionRect: CGRect, previewLayer: AVCaptureVideoPreviewLayer, viewSize: CGSize) -> CGRect {
-        // 1. Convert normalized Vision rect to layer coordinates
         let layerRect = previewLayer.layerRectConverted(fromMetadataOutputRect: visionRect)
-        
-        // 2. Normalize layer coordinates to the SwiftUI view size
         let scaleX = layerRect.width / previewLayer.bounds.width
         let scaleY = layerRect.height / previewLayer.bounds.height
         let x = (layerRect.origin.x / previewLayer.bounds.width) * viewSize.width
@@ -213,8 +201,10 @@ class CameraViewModel: NSObject, ObservableObject {
     }
     
     func clearTracking() {
-        trackedFrame = nil
-        trackingStatus = .idle
+        DispatchQueue.main.async {
+            self.trackedFrame = nil
+            self.trackingStatus = .idle
+        }
         currentTrackingRequest = nil
     }
 }
@@ -232,11 +222,11 @@ extension CameraViewModel: AVCapturePhotoCaptureDelegate {
 
 // MARK: - AVCaptureVideoDataOutputSampleBufferDelegate
 extension CameraViewModel: AVCaptureVideoDataOutputSampleBufferDelegate {
-    func captureOutput(_ output: AVCaptureVideoDataOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+    // FIXED: Changed AVCaptureVideoDataOutput to AVCaptureOutput to exactly match the protocol signature
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         
-        // If actively tracking, update the tracking request
-        if trackingStatus == .locked || trackingStatus == .aligned, let request = currentTrackingRequest {
+        if let request = currentTrackingRequest {
             try? sequenceHandler.perform([request], on: pixelBuffer, orientation: .right)
         }
     }
