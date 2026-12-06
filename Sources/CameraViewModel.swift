@@ -240,15 +240,15 @@ class CameraViewModel: NSObject, ObservableObject {
         beginTracking(in: pixelBuffer, initialRect: composeFrame(around: subject))
     }
 
-    /// Rule-of-thirds padding: expand the subject box to the chosen aspect ratio,
-    /// then bias the subject toward a thirds intersection inside the frame.
+    /// Tight, subject-hugging composition: modest breathing room (1.22x / 1.15x),
+    /// a small 16% floor and an 80% cap, then bias onto a thirds intersection.
     private func composeFrame(around subject: CGRect) -> CGRect {
         let ratioNorm = max(0.2, afRatio / max(afScreenAspect, 0.2))
-        var w = max(subject.width * 1.6, 0.30)
+        var w = max(subject.width * 1.22, 0.16)
         var h = w / ratioNorm
-        if h < subject.height * 1.4 { h = subject.height * 1.4; w = h * ratioNorm }
-        if w > 0.95 { w = 0.95; h = w / ratioNorm }
-        if h > 0.95 { h = 0.95; w = h * ratioNorm }
+        if h < subject.height * 1.15 { h = subject.height * 1.15; w = h * ratioNorm }
+        if w > 0.80 { w = 0.80; h = w / ratioNorm }
+        if h > 0.80 { h = 0.80; w = h * ratioNorm }
         let fx: CGFloat = subject.midX >= 0.5 ? 2.0 / 3.0 : 1.0 / 3.0
         let fy: CGFloat = subject.midY >= 0.5 ? 2.0 / 3.0 : 1.0 / 3.0
         let x = max(0, min(subject.midX - fx * w, 1 - w))
@@ -276,13 +276,29 @@ class CameraViewModel: NSObject, ObservableObject {
         videoQueue.async { self.pendingManualRect = manuallyNormalizedRect }
     }
 
+    /// Live - / + sizing from the overlay: rescale about the box center, clamp,
+    /// and re-lock on the next frame so tracking continues at the new size.
+    func adjustFrameSize(_ multiplier: CGFloat) {
+        videoQueue.async {
+            guard let base = self.lastObservation?.boundingBox ?? self.pendingManualRect else { return }
+            let w = min(max(base.width * multiplier, 0.10), 0.92)
+            let h = min(max(base.height * multiplier, 0.10), 0.92)
+            let x = min(max(base.midX - w / 2, 0), 1 - w)
+            let y = min(max(base.midY - h / 2, 0), 1 - h)
+            self.pendingManualRect = CGRect(x: x, y: y, width: w, height: h)
+        }
+    }
+
     // MARK: - Stage 3: Guidance (simple math, no AI)
+    /// Size is judged by the box's longest span, not area, so tight frames are
+    /// accepted: 20%...68% of the screen is "well sized", below asks to zoom in,
+    /// above asks to step back. Centering tolerance stays +/-5%.
     private func guidanceCue(for rect: CGRect) -> GuidanceCue {
-        let area = rect.width * rect.height
+        let span = max(rect.width, rect.height)
         let dx = rect.midX - 0.5, dy = rect.midY - 0.5
-        if abs(dx) <= 0.05 && abs(dy) <= 0.05 && area >= 0.30 && area <= 0.85 { return .perfect }
-        if area < 0.30 { return .zoomIn }
-        if area > 0.85 { return .stepBack }
+        if abs(dx) <= 0.05 && abs(dy) <= 0.05 && span >= 0.20 && span <= 0.68 { return .perfect }
+        if span < 0.20 { return .zoomIn }
+        if span > 0.68 { return .stepBack }
         if abs(dx) >= abs(dy) { return dx < 0 ? .moveLeft : .moveRight }
         return dy < 0 ? .moveDown : .moveUp
     }
@@ -320,8 +336,7 @@ extension CameraViewModel: AVCapturePhotoCaptureDelegate {
         var info = CaptureInfo()
         let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
 
-        // FIXED: ISO comes from EXIF (ISOSpeedRatings array).
-        // AVCaptureResolvedPhotoSettings does NOT expose an `iso` property.
+        // ISO comes from EXIF (ISOSpeedRatings array); resolvedSettings has no iso.
         if let isoValues = exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber],
            let first = isoValues.first {
             info.iso = "\(first.intValue)"
