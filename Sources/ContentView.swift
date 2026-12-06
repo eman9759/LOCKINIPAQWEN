@@ -88,7 +88,8 @@ struct ContentView: View {
                 if viewModel.showManualControls {
                     HStack(spacing: 20) {
                         ManualControl(label: "ISO", value: Binding(
-                            get: { Int(viewModel.iso) },
+                            // FIXED: Explicitly cast to Double
+                            get: { Double(viewModel.iso) },
                             set: { 
                                 viewModel.iso = Float($0)
                                 if let device = viewModel.session.inputs.first as? AVCaptureDeviceInput {
@@ -139,7 +140,6 @@ struct ContentView: View {
                     
                     // Auto Frame Button
                     Button(action: {
-                        // Trigger Auto Frame logic (simplified for brevity: would pass current buffer)
                         viewModel.trackingStatus = .searching
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     }) {
@@ -176,7 +176,8 @@ struct ManualControl: View {
             Text(label)
                 .font(.caption2.monospaced())
                 .foregroundColor(.gray)
-            Text(value.wrappedValue == Int(value.wrappedValue) ? "\(Int(value.wrappedValue))" : String(format: "%.1f", value.wrappedValue))
+            // FIXED: Compare Double to Double to satisfy strict Swift typing
+            Text(value.wrappedValue == Double(Int(value.wrappedValue)) ? "\(Int(value.wrappedValue))" : String(format: "%.1f", value.wrappedValue))
                 .font(.headline.monospaced())
                 .foregroundColor(Color(hex: "#FFD60A"))
             Slider(value: value, in: range, step: step)
