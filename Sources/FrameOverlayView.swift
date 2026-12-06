@@ -4,7 +4,7 @@ struct FrameOverlayView: View {
     @EnvironmentObject var viewModel: CameraViewModel
     @State private var editRect: CGRect?
     @State private var gestureStart: CGRect?
-    private let minSize: CGFloat = 0.12
+    private let minSize: CGFloat = 0.10
     private let yellow = Color(hex: "#FFD60A")
 
     enum Corner: CaseIterable, Hashable {
@@ -30,9 +30,9 @@ struct FrameOverlayView: View {
                     let aligned = viewModel.trackingStatus == .aligned && editRect == nil
                     let stroke = aligned ? Color.green : yellow
 
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(stroke, lineWidth: 2)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.06)))
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(stroke, lineWidth: 1.75)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.05)))
                         .frame(width: px.width, height: px.height)
                         .position(x: px.midX, y: px.midY)
                         .shadow(color: aligned ? Color.green.opacity(0.9) : .clear, radius: aligned ? 14 : 0)
@@ -40,18 +40,19 @@ struct FrameOverlayView: View {
 
                     ForEach(Corner.allCases, id: \.self) { c in
                         Circle().fill(stroke)
-                            .frame(width: 15, height: 15)
+                            .frame(width: 12, height: 12)
                             .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1))
                             .contentShape(Circle().inset(by: -14))
                             .position(c.point(in: px))
                             .gesture(resizeGesture(c, size))
                     }
                 }
-                VStack {
+                VStack(spacing: 8) {
                     if editRect != nil {
                         pill("Size the frame. It locks when you let go.", nil, false)
                     } else if let cue = viewModel.guidance, viewModel.trackedFrame != nil {
                         pill(cue.text, cue.symbol, cue == .perfect)
+                        sizeControl
                     }
                     Spacer()
                 }
@@ -62,6 +63,45 @@ struct FrameOverlayView: View {
             .animation(.interactiveSpring(response: 0.18, dampingFraction: 0.9), value: viewModel.trackedFrame)
         }
         .ignoresSafeArea()   // matches the full-bleed preview coordinate space
+    }
+
+    // Always-visible live sizing: shrink / grow the locked frame and re-lock.
+    private var sizeControl: some View {
+        HStack(spacing: 12) {
+            Button {
+                viewModel.adjustFrameSize(0.85)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+                Image(systemName: "minus.magnifyingglass")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(yellow)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Circle())
+            }
+            Text(spanText)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundColor(.white.opacity(0.85))
+                .frame(minWidth: 42)
+            Button {
+                viewModel.adjustFrameSize(1.18)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+                Image(systemName: "plus.magnifyingglass")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(yellow)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Circle())
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 36)
+        .background(Capsule().fill(Color.black.opacity(0.6)))
+        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+    }
+
+    private var spanText: String {
+        guard let r = viewModel.trackedFrame else { return "—" }
+        return "\(Int((max(r.width, r.height) * 100).rounded()))%"
     }
 
     private func pill(_ text: String, _ symbol: String?, _ highlight: Bool) -> some View {
