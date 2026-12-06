@@ -40,20 +40,19 @@ struct ContentView: View {
 
                     Spacer()
 
+                    // Adaptive zoom pills: 0.5x appears only if an ultra-wide lens exists.
                     HStack(spacing: 8) {
-                        ForEach([1.0, 2.0, 3.0], id: \.self) { zoom in
+                        ForEach(viewModel.zoomPresets, id: \.self) { zoom in
                             Button(action: {
-                                if let input = viewModel.session.inputs.first as? AVCaptureDeviceInput {
-                                    viewModel.setZoom(zoom, device: input.device)
-                                }
+                                viewModel.setZoom(zoom)
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             }) {
-                                Text("\(Int(zoom))x")
+                                Text(zoom == zoom.rounded() ? "\(Int(zoom))x" : String(format: "%.1fx", zoom))
                                     .font(.caption.bold().monospaced())
-                                    .foregroundColor(viewModel.zoomFactor == zoom ? .black : .white)
-                                    .frame(width: 36, height: 36)
-                                    .background(viewModel.zoomFactor == zoom ? Color(hex: "#FFD60A") : Color.black.opacity(0.4))
-                                    .clipShape(Circle())
+                                    .foregroundColor(abs(viewModel.zoomFactor - zoom) < 0.05 ? .black : .white)
+                                    .frame(width: 40, height: 36)
+                                    .background(abs(viewModel.zoomFactor - zoom) < 0.05 ? Color(hex: "#FFD60A") : Color.black.opacity(0.4))
+                                    .clipShape(Capsule())
                             }
                         }
                     }
@@ -83,9 +82,9 @@ struct ContentView: View {
                 if viewModel.showManualControls {
                     HStack(spacing: 20) {
                         ManualControl(label: "ISO", value: Binding(
-                            get: { Double(viewModel.iso) },                 // Float -> Double
+                            get: { Double(viewModel.iso) },
                             set: { newValue in
-                                viewModel.iso = Float(newValue)             // Double -> Float
+                                viewModel.iso = Float(newValue)
                                 if let input = viewModel.session.inputs.first as? AVCaptureDeviceInput {
                                     viewModel.applyManualSettings(to: input.device)
                                 }
@@ -93,9 +92,9 @@ struct ContentView: View {
                         ), range: 50...3200)
 
                         ManualControl(label: "EV", value: Binding(
-                            get: { Double(viewModel.exposureBias) },        // FIXED: Float -> Double
+                            get: { Double(viewModel.exposureBias) },
                             set: { newValue in
-                                viewModel.exposureBias = Float(newValue)    // FIXED: Double -> Float
+                                viewModel.exposureBias = Float(newValue)
                                 if let input = viewModel.session.inputs.first as? AVCaptureDeviceInput {
                                     viewModel.applyManualSettings(to: input.device)
                                 }
