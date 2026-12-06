@@ -1,38 +1,42 @@
 import SwiftUI
 import CoreImage
 import CoreImage.CIFilterBuiltins
-import Photos // FIXED: Added missing Photos import
+import Photos
 
 struct FilmEditorView: View {
     @EnvironmentObject var viewModel: CameraViewModel
     @Environment(\.dismiss) var dismiss
-    
+
     @State private var selectedLook: FilmLook = .portra
     @State private var exposure: Double = 0
     @State private var contrast: Double = 0
     @State private var borderStyle: BorderStyle = .none
-    
+
     enum FilmLook: String, CaseIterable {
         case portra = "Portra Warm"
         case cinestill = "Cinestill Halation"
         case mono = "Classic B&W"
         case vintage = "Vintage Fade"
     }
-    
+
     enum BorderStyle: String, CaseIterable {
         case none = "None"
         case galleryWhite = "Gallery White"
         case darkroomBlack = "Darkroom Black"
         case exifSpecs = "EXIF Specs"
     }
-    
+
+    // MARK: - Non-destructive CoreImage pipeline
+    // Each render rebuilds the filter chain from the ORIGINAL captured image,
+    // so adjustments never stack destructively.
     var processedImage: UIImage? {
-        guard let inputImage = viewModel.capturedImage, let ciImage = CIImage(image: inputImage) else { return nil }
-        
+        guard let inputImage = viewModel.capturedImage,
+              let ciImage = CIImage(image: inputImage) else { return nil }
+
         let context = CIContext()
         var currentImage = ciImage
-        
-        // Apply Look
+
+        // 1. Film look (built-in CIFilter photo effects)
         switch selectedLook {
         case .portra:
             let filter = CIFilter.photoEffectInstant()
@@ -51,29 +55,29 @@ struct FilmEditorView: View {
             filter.inputImage = currentImage
             currentImage = filter.outputImage ?? currentImage
         }
-        
-        // Apply Adjustments
+
+        // 2. Exposure / Contrast adjustments
         let colorControls = CIFilter.colorControls()
         colorControls.inputImage = currentImage
         colorControls.brightness = Float(exposure)
         colorControls.contrast = Float(1.0 + contrast)
         currentImage = colorControls.outputImage ?? currentImage
-        
-        // Add Vignette
+
+        // 3. Vignette
         let vignette = CIFilter.vignette()
         vignette.inputImage = currentImage
         vignette.radius = 2.0
         vignette.intensity = 0.8
         currentImage = vignette.outputImage ?? currentImage
-        
+
         guard let cgImage = context.createCGImage(currentImage, from: currentImage.extent) else { return nil }
         return UIImage(cgImage: cgImage)
     }
-    
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            
+
             VStack {
                 // Image Preview
                 ZStack {
@@ -85,7 +89,7 @@ struct FilmEditorView: View {
                     }
                 }
                 .frame(maxHeight: .infinity)
-                
+
                 // Controls
                 VStack(spacing: 16) {
                     // Look Picker
@@ -103,8 +107,9 @@ struct FilmEditorView: View {
                                 }
                             }
                         }
+                        .padding(.horizontal)
                     }
-                    
+
                     // Sliders
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Exposure").font(.caption.monospaced()).foregroundColor(.gray)
@@ -113,14 +118,14 @@ struct FilmEditorView: View {
                         Slider(value: $contrast, in: -0.5...0.5)
                     }
                     .padding(.horizontal)
-                    
+
                     // Border Picker
                     Picker("Border", selection: $borderStyle) {
                         ForEach(BorderStyle.allCases, id: \.self) { Text($0.rawValue) }
                     }
-                    .pickerStyle(SegmentedPickerStyle())
+                    .pickerStyle(.segmented)
                     .padding(.horizontal)
-                    
+
                     // Actions
                     HStack(spacing: 20) {
                         Button("Cancel") {
@@ -128,7 +133,7 @@ struct FilmEditorView: View {
                             dismiss()
                         }
                         .foregroundColor(.white)
-                        
+
                         Button("Save to Photos") {
                             saveToPhotos()
                         }
@@ -146,7 +151,8 @@ struct FilmEditorView: View {
             }
         }
     }
-    
+
+    // MARK: - Print Border Overlays
     @ViewBuilder
     var borderOverlay: some View {
         Group {
@@ -158,7 +164,7 @@ struct FilmEditorView: View {
                 VStack {
                     Spacer()
                     HStack {
-                        Text("35mm • ISO 400 • 1/125")
+                        Text("35mm • ISO \(Int(viewModel.iso)) • 1/125")
                             .font(.caption2.monospaced())
                             .foregroundColor(.white)
                             .padding(8)
@@ -171,20 +177,22 @@ struct FilmEditorView: View {
             }
         }
     }
-    
+
+    // MARK: - Save
+    // CRITICAL: uses .addOnly because project.yml only declares
+    // NSPhotoLibraryAddUsageDescription. Requesting read-write access
+    // without NSPhotoLibraryUsageDescription would crash at runtime.
     func saveToPhotos() {
         guard let img = processedImage else { return }
-        PHPhotoLibrary.requestAuthorization { status in
-            if status == .authorized {
-                PHPhotoLibrary.shared().performChanges({
-                    PHAssetChangeRequest.creationRequestForAsset(from: img)
-                }) { success, error in
-                    DispatchQueue.main.async {
-                        if success {
-                            viewModel.showEditor = false
-                            dismiss()
-                        }
-                    }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized else { return }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAsset(from: img)
+            }) { success, _ in
+                guard success else { return }
+                DispatchQueue.main.async {
+                    viewModel.showEditor = false
+                    dismiss()
                 }
             }
         }
