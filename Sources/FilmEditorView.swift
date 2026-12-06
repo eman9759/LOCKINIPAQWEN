@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import Photos // FIXED: Added missing Photos import
 
 struct FilmEditorView: View {
     @EnvironmentObject var viewModel: CameraViewModel
@@ -58,7 +59,7 @@ struct FilmEditorView: View {
         colorControls.contrast = Float(1.0 + contrast)
         currentImage = colorControls.outputImage ?? currentImage
         
-        // Add Grain (simple noise simulation via CI filter chain omitted for brevity, using standard vignette)
+        // Add Vignette
         let vignette = CIFilter.vignette()
         vignette.inputImage = currentImage
         vignette.radius = 2.0
@@ -107,9 +108,9 @@ struct FilmEditorView: View {
                     // Sliders
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Exposure").font(.caption.monospaced()).foregroundColor(.gray)
-                        Slider(value: $exposure, in: -1...1) { _ in }
+                        Slider(value: $exposure, in: -1...1)
                         Text("Contrast").font(.caption.monospaced()).foregroundColor(.gray)
-                        Slider(value: $contrast, in: -0.5...0.5) { _ in }
+                        Slider(value: $contrast, in: -0.5...0.5)
                     }
                     .padding(.horizontal)
                     
@@ -172,8 +173,6 @@ struct FilmEditorView: View {
     }
     
     func saveToPhotos() {
-        // In a real app, render the ZStack (image + border) using UIGraphicsImageRenderer
-        // For brevity, we save the processed image directly
         guard let img = processedImage else { return }
         PHPhotoLibrary.requestAuthorization { status in
             if status == .authorized {
