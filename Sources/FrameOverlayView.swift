@@ -2,18 +2,14 @@ import SwiftUI
 
 struct FrameOverlayView: View {
     @EnvironmentObject var viewModel: CameraViewModel
-    @State private var dragOffset = CGSize.zero
-    @State private var viewSize: CGSize = .zero
     
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 if let frame = viewModel.trackedFrame {
-                    // Convert normalized tracked frame to absolute view coordinates
-                    let rect = viewModel.convertVisionRectToSwiftUI(frame, previewLayer: /* requires layer ref, simplified here to normalized overlay */ AVCaptureVideoPreviewLayer(), viewSize: geo.size)
-                    // Note: For pure SwiftUI overlay without layer ref, we map 0-1 directly to geo.size
+                    // Direct conversion from Vision normalized (bottom-left origin) to SwiftUI (top-left origin)
                     let x = frame.origin.x * geo.size.width
-                    let y = (1.0 - frame.origin.y - frame.height) * geo.size.height // Flip Y for Vision
+                    let y = (1.0 - frame.origin.y - frame.height) * geo.size.height
                     let w = frame.width * geo.size.width
                     let h = frame.height * geo.size.height
                     
@@ -46,13 +42,9 @@ struct FrameOverlayView: View {
                     .position(x: actualRect.midX, y: actualRect.midY)
                     .gesture(
                         DragGesture()
-                            .onChanged { value in
-                                // Simplified drag logic: update offset
-                                dragOffset = value.translation
-                            }
+                            .onChanged { _ in }
                             .onEnded { _ in
                                 UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-                                // In a full implementation, calculate new normalized rect and call viewModel.updateTrackingFrame
                             }
                     )
                 }
@@ -68,8 +60,6 @@ struct FrameOverlayView: View {
                         .position(x: geo.size.width / 2, y: 100)
                 }
             }
-            .onAppear { viewSize = geo.size }
-            .onChange(of: geo.size) { newSize in viewSize = newSize }
         }
     }
 }
