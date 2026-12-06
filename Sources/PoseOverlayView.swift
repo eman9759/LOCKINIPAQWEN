@@ -3,81 +3,75 @@ import SwiftUI
 struct PoseOverlayView: View {
     @EnvironmentObject var viewModel: CameraViewModel
     @State private var showPoseGuide = false
-    
+    @State private var showGrid = true
+
     var body: some View {
-        VStack {
-            // Spirit Level
-            HStack {
+        ZStack {
+            // Grid spans the FULL preview (safe-area ignored) so lines match the feed.
+            if showGrid {
+                GeometryReader { geo in
+                    Path { p in
+                        for i in 1...2 {
+                            let x = geo.size.width * CGFloat(i) / 3
+                            let y = geo.size.height * CGFloat(i) / 3
+                            p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: geo.size.height))
+                            p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: geo.size.width, y: y))
+                        }
+                    }
+                    .stroke(Color.white.opacity(0.22), lineWidth: 0.7)
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
+
+            if showPoseGuide {
+                Image(systemName: "figure.stand")
+                    .resizable().scaledToFit()
+                    .frame(height: 340)
+                    .foregroundColor(.white.opacity(0.30))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(Color(hex: "#FFD60A").opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                            .frame(width: 210, height: 360)
+                    )
+                    .allowsHitTesting(false)
+            }
+
+            VStack {
+                HStack {
+                    Spacer()
+                    ZStack {
+                        Capsule().fill(Color.black.opacity(0.5)).frame(width: 110, height: 8)
+                        Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.7).frame(width: 110, height: 8)
+                        Circle()
+                            .fill(abs(viewModel.pitchAngle) < 2 ? Color.green : Color(hex: "#FFD60A"))
+                            .frame(width: 12, height: 12)
+                            .offset(x: CGFloat(max(-5, min(5, viewModel.pitchAngle))) * 9)
+                            .animation(.spring(response: 0.25), value: viewModel.pitchAngle)
+                    }
+                    .padding(.trailing, 18).padding(.top, 4)
+                }
                 Spacer()
-                ZStack {
-                    Capsule()
-                        .fill(Color.black.opacity(0.5))
-                        .frame(width: 120, height: 8)
-                    
-                    // Bubble moves opposite to pitch to stay "level"
-                    Circle()
-                        .fill(viewModel.pitchAngle < 2 && viewModel.pitchAngle > -2 ? Color.green : Color(hex: "#FFD60A"))
-                        .frame(width: 12, height: 12)
-                        .offset(x: CGFloat(viewModel.pitchAngle) * 10)
-                        .animation(.spring(response: 0.3), value: viewModel.pitchAngle)
+                HStack(spacing: 10) {
+                    Button { showGrid.toggle() } label: {
+                        Image(systemName: "grid")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(showGrid ? .black : .white)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(showGrid ? Color(hex: "#FFD60A") : Color.black.opacity(0.45)))
+                    }
+                    Button { showPoseGuide.toggle() } label: {
+                        Image(systemName: "figure.stand")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(showPoseGuide ? .black : .white)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(showPoseGuide ? Color(hex: "#FFD60A") : Color.black.opacity(0.45)))
+                    }
+                    Spacer()
                 }
-                .padding(.top, 60)
-                .padding(.trailing, 20)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 210)
             }
-            
-            Spacer()
-            
-            // Pose Guide Toggle
-            HStack {
-                Button(action: { 
-                    withAnimation { showPoseGuide.toggle() }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                }) {
-                    Image(systemName: showPoseGuide ? "figure.stand" : "figure.stand.circle")
-                        .font(.title2)
-                        .foregroundColor(.white)
-                        .padding(12)
-                        .background(Color.black.opacity(0.5))
-                        .clipShape(Circle())
-                }
-                Spacer()
-            }
-            .padding(.bottom, 120)
-            .padding(.horizontal, 20)
-            
-            // Rule of Thirds Grid (always visible or toggleable)
-            GeometryReader { geo in
-                Path { path in
-                    // Vertical lines
-                    path.move(to: CGPoint(x: geo.size.width / 3, y: 0))
-                    path.addLine(to: CGPoint(x: geo.size.width / 3, y: geo.size.height))
-                    path.move(to: CGPoint(x: geo.size.width * 2 / 3, y: 0))
-                    path.addLine(to: CGPoint(x: geo.size.width * 2 / 3, y: geo.size.height))
-                    // Horizontal lines
-                    path.move(to: CGPoint(x: 0, y: geo.size.height / 3))
-                    path.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height / 3))
-                    path.move(to: CGPoint(x: 0, y: geo.size.height * 2 / 3))
-                    path.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height * 2 / 3))
-                }
-                .stroke(Color.white.opacity(0.3), lineWidth: 1)
-            }
-            .allowsHitTesting(false)
         }
-        .overlay(
-            Group {
-                if showPoseGuide {
-                    Image(systemName: "figure.stand")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 200, height: 400)
-                        .foregroundColor(.white.opacity(0.4))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(Color(hex: "#FFD60A"), lineWidth: 2)
-                                .frame(width: 220, height: 420)
-                        )
-                }
-            }
-        )
     }
 }
